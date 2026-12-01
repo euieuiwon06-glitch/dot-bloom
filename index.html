@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>DOT BLOOM</title>
+<style>
+  :root { --bg: #ffffff; --ink: #0a6068; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; background: var(--bg); overflow: hidden; }
+  body { display: grid; place-items: center; touch-action: manipulation; -webkit-user-select: none; user-select: none; }
+  #stage { position: relative; }
+  canvas { display: block; border-radius: 1.2%/0.9%; background: rgb(10,96,104); }
+  #hint {
+    position: fixed; left: 50%; bottom: max(18px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+    font: 500 11px/1 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .22em;
+    color: var(--ink); opacity: .55; transition: opacity .6s ease;
+  }
+  #hint.off { opacity: 0; }
+  #load { position: absolute; inset: 0; display: grid; place-items: center;
+    font: 500 11px/1 ui-monospace, Menlo, Consolas, monospace; letter-spacing: .22em; color: #d8eef0; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="c" aria-label="스페이스바를 누르면 점 격자 형상이 피어납니다"></canvas>
+  <div id="load">LOADING</div>
+</div>
+<div id="hint">SPACE</div>
+
+<script type="module">
+const meta = await (await fetch('assets/field.json')).json();
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', { antialias: false, premultipliedAlpha: false });
+const hint = document.getElementById('hint');
+const loadEl = document.getElementById('load');
+
+// ---------- 크기: 화면 높이에 맞춘 세로 패널 ----------
+const ASPECT = meta.w / meta.h;
+function resize() {
+  const vw = innerWidth, vh = innerHeight, pad = Math.min(vw, vh) * 0.06;
+  let h = vh - pad * 2, w = h * ASPECT;
+  if (w > vw - pad * 2) { w = vw - pad * 2; h = w / ASPECT; }
+  canvas.style.width = w + 'px'; canvas.style.height = h + 'px';
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  draw();
+}
+
+// ---------- 셰이더: 형상값(채널 패킹 아틀라스) -> 팔레트 ----------
+const vs = `#version 300 es
+in vec2 p; out vec2 uv;
+void main(){ uv = vec2(p.x*.5+.5, .5-p.y*.5); gl_Position = vec4(p,0.,1.); }`;
+const fs = `#version 300 es
+precision highp float;
+in vec2 uv; out vec4 o;
+uniform sampler2D atlas, pal;
+uniform vec2 tile;      // 타일 크기(px)
+uniform vec2 atlasSize; // 아틀라스 크기(px)
+uniform float cols, frameA, frameB, mixT;
+float field(float f){
+  float t = floor(f/3.), ch = f - t*3.;
+  float r = floor(t/cols), c = t - r*cols;
+  vec2 px = clamp(uv*tile, vec2(.5), tile-.5) + vec2(c, r)*tile;
+  vec3 s = texture(atlas, px/atlasSize).rgb;
+  return ch < .5 ? s.r : (ch < 1.5 ? s.g : s.b);
+}
+void main(){
+  float v = mix(field(frameA), field(frameB), mixT);
+  o = vec4(texture(pal, vec2(v*255./256.+.5/256., .5)).rgb, 1.);
+}`;
+function sh(type, src){ const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(s); return s; }
+const prog = gl.createProgram();
+gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs));
+gl.linkProgram(prog); gl.useProgram(prog);
+const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+const loc = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+const U = n => gl.getUniformLocation(prog, n);
+
+// 팔레트 256x1
+function ramp(stops) {
+  const out = new Uint8Array(256 * 4);
+  for (let i = 0; i < 256; i++) {
+    const t = i / 255; let k = 0;
+    while (k < stops.length - 2 && t > stops[k + 1][0]) k++;
+    const [t0, c0] = stops[k], [t1, c1] = stops[k + 1];
+    const f = Math.min(1, Math.max(0, (t - t0) / (t1 - t0)));
+    for (let j = 0; j < 3; j++) out[i * 4 + j] = Math.round(c0[j] + (c1[j] - c0[j]) * f);
+    out[i * 4 + 3] = 255;
+  }
+  return out;
+}
+gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+gl.activeTexture(gl.TEXTURE1);
+const palTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, palTex);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, ramp(meta.palette));
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.uniform1i(U('pal'), 1);
+
+// 아틀라스
+const img = new Image(); img.src = 'assets/' + meta.files[0]; await img.decode();
+gl.activeTexture(gl.TEXTURE0);
+const atlasTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, atlasTex);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB8, gl.RGB, gl.UNSIGNED_BYTE, img);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+gl.uniform1i(U('atlas'), 0);
+gl.uniform2f(U('tile'), meta.w, meta.h);
+gl.uniform2f(U('atlasSize'), img.naturalWidth, img.naturalHeight);
+gl.uniform1f(U('cols'), meta.cols);
+loadEl.remove();
+
+// ---------- 재생: 스페이스 = 영상처럼 피어남, 끝에서 다시 누르면 되돌아감 ----------
+const LAST = meta.frames - 1;
+let pos = 0, dir = 1, playing = false, prev = 0;
+function draw() {
+  const a = Math.floor(pos), b = Math.min(LAST, a + 1);
+  gl.uniform1f(U('frameA'), a); gl.uniform1f(U('frameB'), b); gl.uniform1f(U('mixT'), pos - a);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+function tick(now) {
+  if (!playing) return;
+  const dt = Math.max(0, Math.min(0.05, (now - prev) / 1000)); prev = Math.max(prev, now);
+  pos += dir * dt * meta.fps;
+  if (dir > 0 && pos >= LAST) { pos = LAST; playing = false; }
+  if (dir < 0 && pos <= 0) { pos = 0; playing = false; }
+  draw();
+  if (playing) requestAnimationFrame(tick);
+}
+function trigger() {
+  hint.classList.add('off');
+  if (playing) { dir = -dir; return; }          // 재생 중이면 방향 전환
+  if (pos >= LAST) dir = -1; else if (pos <= 0) dir = 1;
+  playing = true; prev = performance.now(); requestAnimationFrame(tick);
+}
+addEventListener('keydown', e => {
+  if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) trigger(); }
+});
+canvas.addEventListener('pointerdown', trigger);   // 모바일은 탭
+addEventListener('resize', resize);
+resize();
+</script>
+</body>
+</html>
