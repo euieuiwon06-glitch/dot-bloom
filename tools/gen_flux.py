@@ -69,6 +69,10 @@ def frame(k):
         if g <= 0: continue
         rr = r * 1.9 * (0.3 + 0.7 * g)
         inside &= ((X - x) ** 2 + (Y - y) ** 2) > rr * rr
+    return bands(inside, w1, w2, w3)
+
+def bands(inside, w1, w2, w3):
+    """덩어리 안/밖 마스크 -> 경계에서 떨어진 거리로 등고선 띠 형상값 (gen_orbit.py도 사용)"""
     dout = distance_transform_edt(~inside).astype(np.float32)  # 바깥: 경계에서 떨어진 거리
     din = distance_transform_edt(inside).astype(np.float32)
     # 띠 두께가 곳곳에서 다르게 (레퍼런스처럼 어떤 곳은 번짐이 두껍고 어떤 곳은 얇음)

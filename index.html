@@ -25,14 +25,14 @@
 </head>
 <body>
 <div id="stage">
-  <canvas id="c" aria-label="스페이스바를 누르면 형상이 움직이고, 탭 키로 다른 형상(4가지)으로 바뀝니다"></canvas>
+  <canvas id="c" aria-label="스페이스바를 누르면 형상이 계속 움직이고 다시 누르면 멈추며, 탭 키로 다른 형상(5가지)으로 바뀝니다"></canvas>
   <div id="load">LOADING</div>
 </div>
 <div id="hint" class="label">SPACE &nbsp;·&nbsp; TAB</div>
 <div id="mode" class="label off"></div>
 
 <script type="module">
-const NAMES = ['bloom', 'ripple', 'cross', 'flux'];
+const NAMES = ['bloom', 'ripple', 'cross', 'flux', 'orbit'];
 const canvas = document.getElementById('c');
 const gl = canvas.getContext('webgl2', { antialias: false, premultipliedAlpha: false });
 const hint = document.getElementById('hint');
@@ -184,8 +184,8 @@ function loop(now) {
   if (playing) {
     seed = (seed + 0.618034) % 1;
     md.pos += md.dir * dt * md.meta.fps;
-    if (md.dir > 0 && md.pos >= L) { md.pos = L; playing = false; }
-    if (md.dir < 0 && md.pos <= 0) { md.pos = 0; playing = false; }
+    if (md.dir > 0 && md.pos >= L) { md.pos = 2 * L - md.pos; md.dir = -1; }   // 끝 -> 되돌아감
+    if (md.dir < 0 && md.pos <= 0) { md.pos = -md.pos; md.dir = 1; }           // 처음 -> 다시 앞으로
   }
   if (fade < 1) { const f = Math.min(1, (now - fadeStart) / FADE_MS); fade = f * f * (3 - 2 * f); if (f >= 1) fade = 1; }
   draw();
@@ -193,13 +193,11 @@ function loop(now) {
 }
 function kick() { if (!raf) { last = performance.now(); raf = requestAnimationFrame(loop); } }
 
-// 스페이스: 영상처럼 재생 / 끝에서 다시 누르면 되돌아감 / 재생 중엔 방향 전환
+// 스페이스: 재생 시작 -> 끝과 처음 사이를 계속 왕복 / 다시 누르면 그 자리에서 멈춤
 function play() {
   hint.classList.add('off');
   const md = modes[cur]; if (!md.tex) return;
-  const L = md.meta.frames - 1;
-  if (playing) md.dir = -md.dir;
-  else { if (md.pos >= L) md.dir = -1; else if (md.pos <= 0) md.dir = 1; playing = true; }
+  playing = !playing;
   kick();
 }
 
@@ -212,7 +210,7 @@ async function next(step = 1) {
   switching = true;
   if (!modes[to].tex) { loadEl.classList.remove('off'); await load(to); loadEl.classList.add('off'); }
   switching = false;
-  prevMode = cur; cur = to; playing = false;
+  prevMode = cur; cur = to;
   canvas.style.background = modes[to].bg;
   modes[to].pos = 0; modes[to].dir = 1;
   fade = 0; fadeStart = performance.now(); kick();
