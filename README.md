@@ -9,6 +9,6 @@
 | 02 | RIPPLE | 가운데 덩어리 → 마름모 물결 두 겹이 퍼짐 | `tools/gen_motion.py ripple` |
 | 03 | CROSS | 네 모서리 덩어리가 대각선을 타고 모여 X + 가운데 꽃 | `tools/gen_motion.py cross` |
 
-- 흐름: field.npy (extract_field.py / gen_motion.py) → `tools/build_atlas.py FIELD assets NAME` → WebGL이 팔레트를 입혀 그림
+- 흐름: field.npy (extract_field.py / gen_motion.py → soften.py로 01번처럼 흐림·노이즈) → `tools/build_atlas.py FIELD assets NAME` → WebGL이 팔레트를 입혀 그림
 - 팔레트: `tools/palette.py` (바꾸면 build_atlas 다시 실행 → palette.json 갱신)
 - 영상 파일: `tools/render_video.py FIELD OUT_DIR` → ffmpeg 30fps
