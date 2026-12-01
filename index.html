@@ -11,32 +11,40 @@
   body { display: grid; place-items: center; touch-action: manipulation; -webkit-user-select: none; user-select: none; }
   #stage { position: relative; }
   canvas { display: block; border-radius: 1.2%/0.9%; background: rgb(10,96,104); }
-  #hint {
+  .label {
     position: fixed; left: 50%; bottom: max(18px, env(safe-area-inset-bottom)); transform: translateX(-50%);
-    font: 500 11px/1 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .22em;
+    font: 500 11px/1 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .22em; white-space: nowrap;
     color: var(--ink); opacity: .55; transition: opacity .6s ease;
   }
-  #hint.off { opacity: 0; }
-  #load { position: absolute; inset: 0; display: grid; place-items: center;
-    font: 500 11px/1 ui-monospace, Menlo, Consolas, monospace; letter-spacing: .22em; color: #d8eef0; }
+  .label.off { opacity: 0; }
+  #load { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;
+    font: 500 11px/1 ui-monospace, Menlo, Consolas, monospace; letter-spacing: .22em; color: #d8eef0;
+    transition: opacity .3s ease; }
+  #load.off { opacity: 0; }
 </style>
 </head>
 <body>
 <div id="stage">
-  <canvas id="c" aria-label="스페이스바를 누르면 점 격자 형상이 피어납니다"></canvas>
+  <canvas id="c" aria-label="스페이스바를 누르면 점 격자 형상이 움직이고, 탭 키로 다른 형상으로 바뀝니다"></canvas>
   <div id="load">LOADING</div>
 </div>
-<div id="hint">SPACE</div>
+<div id="hint" class="label">SPACE &nbsp;·&nbsp; TAB</div>
+<div id="mode" class="label off"></div>
 
 <script type="module">
-const meta = await (await fetch('assets/field.json')).json();
+const NAMES = ['bloom', 'ripple', 'cross'];
 const canvas = document.getElementById('c');
 const gl = canvas.getContext('webgl2', { antialias: false, premultipliedAlpha: false });
 const hint = document.getElementById('hint');
+const modeEl = document.getElementById('mode');
 const loadEl = document.getElementById('load');
 
+const [palJson, ...metas] = await Promise.all(
+  ['palette', ...NAMES].map(n => fetch(`assets/${n}.json`).then(r => r.json())));
+const M0 = metas[0];
+
 // ---------- 크기: 화면 높이에 맞춘 세로 패널 ----------
-const ASPECT = meta.w / meta.h;
+const ASPECT = M0.w / M0.h;
 function resize() {
   const vw = innerWidth, vh = innerHeight, pad = Math.min(vw, vh) * 0.06;
   let h = vh - pad * 2, w = h * ASPECT;
@@ -48,18 +56,17 @@ function resize() {
   draw();
 }
 
-// ---------- 셰이더: 형상값(채널 패킹 아틀라스) -> 팔레트 ----------
+// ---------- 셰이더: 두 모드의 형상값을 섞은 뒤 팔레트 ----------
 const vs = `#version 300 es
 in vec2 p; out vec2 uv;
 void main(){ uv = vec2(p.x*.5+.5, .5-p.y*.5); gl_Position = vec4(p,0.,1.); }`;
 const fs = `#version 300 es
 precision highp float;
 in vec2 uv; out vec4 o;
-uniform sampler2D atlas, pal;
-uniform vec2 tile;      // 타일 크기(px)
-uniform vec2 atlasSize; // 아틀라스 크기(px)
-uniform float cols, frameA, frameB, mixT;
-float field(float f){
+uniform sampler2D atlasA, atlasB, pal;
+uniform vec2 tile, atlasSize;
+uniform float cols, a0, a1, at, b0, b1, bt, fade;
+float field(sampler2D atlas, float f){
   float t = floor(f/3.), ch = f - t*3.;
   float r = floor(t/cols), c = t - r*cols;
   vec2 px = clamp(uv*tile, vec2(.5), tile-.5) + vec2(c, r)*tile;
@@ -67,7 +74,9 @@ float field(float f){
   return ch < .5 ? s.r : (ch < 1.5 ? s.g : s.b);
 }
 void main(){
-  float v = mix(field(frameA), field(frameB), mixT);
+  float va = mix(field(atlasA, a0), field(atlasA, a1), at);
+  float v = va;
+  if (fade > 0.) v = mix(va, mix(field(atlasB, b0), field(atlasB, b1), bt), fade);
   o = vec4(texture(pal, vec2(v*255./256.+.5/256., .5)).rgb, 1.);
 }`;
 function sh(type, src){ const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
@@ -75,12 +84,21 @@ function sh(type, src){ const s = gl.createShader(type); gl.shaderSource(s, src)
 const prog = gl.createProgram();
 gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs));
 gl.linkProgram(prog); gl.useProgram(prog);
-const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
 gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
 const loc = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
 const U = n => gl.getUniformLocation(prog, n);
+gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
 
-// 팔레트 256x1
+function texParams(wrap) {
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+}
+
+// 팔레트 256x1 (unit 1)
 function ramp(stops) {
   const out = new Uint8Array(256 * 4);
   for (let i = 0; i < 256; i++) {
@@ -93,60 +111,118 @@ function ramp(stops) {
   }
   return out;
 }
-gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
 gl.activeTexture(gl.TEXTURE1);
-const palTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, palTex);
-gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, ramp(meta.palette));
-gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, ramp(palJson.palette));
+texParams();
 gl.uniform1i(U('pal'), 1);
+gl.uniform1i(U('atlasA'), 0);
+gl.uniform1i(U('atlasB'), 2);
+gl.uniform2f(U('tile'), M0.w, M0.h);
+gl.uniform1f(U('cols'), M0.cols);
 
-// 아틀라스
-const img = new Image(); img.src = 'assets/' + meta.files[0]; await img.decode();
-gl.activeTexture(gl.TEXTURE0);
-const atlasTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, atlasTex);
-gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB8, gl.RGB, gl.UNSIGNED_BYTE, img);
-gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-gl.uniform1i(U('atlas'), 0);
-gl.uniform2f(U('tile'), meta.w, meta.h);
-gl.uniform2f(U('atlasSize'), img.naturalWidth, img.naturalHeight);
-gl.uniform1f(U('cols'), meta.cols);
-loadEl.remove();
+// ---------- 모드(영상) 3개: 아틀라스는 필요할 때 / 뒤에서 미리 받기 ----------
+const modes = metas.map(m => ({ meta: m, tex: null, ready: null, pos: 0, dir: 1 }));
+function load(i) {
+  const md = modes[i];
+  if (!md.ready) md.ready = (async () => {
+    const img = new Image(); img.src = 'assets/' + md.meta.file; await img.decode();
+    gl.activeTexture(gl.TEXTURE3);                       // 업로드 전용 슬롯
+    md.tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, md.tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB8, gl.RGB, gl.UNSIGNED_BYTE, img);
+    texParams();
+    md.atlasSize = [img.naturalWidth, img.naturalHeight];
+  })();
+  return md.ready;
+}
 
-// ---------- 재생: 스페이스 = 영상처럼 피어남, 끝에서 다시 누르면 되돌아감 ----------
-const LAST = meta.frames - 1;
-let pos = 0, dir = 1, playing = false, prev = 0;
+let cur = 0, prevMode = -1, fade = 0, fadeStart = 0;
+const FADE_MS = 450;
+let playing = false, last = 0, raf = 0;
+
+function bind(unit, md) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, md.tex); }
+function frames(md) { const L = md.meta.frames - 1, a = Math.floor(md.pos); return [a, Math.min(L, a + 1), md.pos - a]; }
+
 function draw() {
-  const a = Math.floor(pos), b = Math.min(LAST, a + 1);
-  gl.uniform1f(U('frameA'), a); gl.uniform1f(U('frameB'), b); gl.uniform1f(U('mixT'), pos - a);
+  const B = modes[cur];
+  if (!B.tex) return;
+  gl.uniform2f(U('atlasSize'), B.atlasSize[0], B.atlasSize[1]);
+  if (fade < 1 && prevMode >= 0) {
+    // A = 이전 모드(멈춘 장면), B = 새 모드
+    const A = modes[prevMode];
+    bind(0, A); bind(2, B);
+    const [a0, a1, at] = frames(A), [b0, b1, bt] = frames(B);
+    gl.uniform1f(U('a0'), a0); gl.uniform1f(U('a1'), a1); gl.uniform1f(U('at'), at);
+    gl.uniform1f(U('b0'), b0); gl.uniform1f(U('b1'), b1); gl.uniform1f(U('bt'), bt);
+    gl.uniform1f(U('fade'), Math.max(1e-4, fade));
+  } else {
+    bind(0, B);
+    const [a0, a1, at] = frames(B);
+    gl.uniform1f(U('a0'), a0); gl.uniform1f(U('a1'), a1); gl.uniform1f(U('at'), at);
+    gl.uniform1f(U('fade'), 0);
+  }
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 }
-function tick(now) {
-  if (!playing) return;
-  const dt = Math.max(0, Math.min(0.05, (now - prev) / 1000)); prev = Math.max(prev, now);
-  pos += dir * dt * meta.fps;
-  if (dir > 0 && pos >= LAST) { pos = LAST; playing = false; }
-  if (dir < 0 && pos <= 0) { pos = 0; playing = false; }
+
+function loop(now) {
+  raf = 0;
+  const dt = Math.max(0, Math.min(0.05, (now - last) / 1000)); last = Math.max(last, now);
+  const md = modes[cur], L = md.meta.frames - 1;
+  if (playing) {
+    md.pos += md.dir * dt * md.meta.fps;
+    if (md.dir > 0 && md.pos >= L) { md.pos = L; playing = false; }
+    if (md.dir < 0 && md.pos <= 0) { md.pos = 0; playing = false; }
+  }
+  if (fade < 1) { const f = Math.min(1, (now - fadeStart) / FADE_MS); fade = f * f * (3 - 2 * f); if (f >= 1) fade = 1; }
   draw();
-  if (playing) requestAnimationFrame(tick);
+  if (playing || fade < 1) raf = requestAnimationFrame(loop);
 }
-function trigger() {
+function kick() { if (!raf) { last = performance.now(); raf = requestAnimationFrame(loop); } }
+
+// 스페이스: 영상처럼 재생 / 끝에서 다시 누르면 되돌아감 / 재생 중엔 방향 전환
+function play() {
   hint.classList.add('off');
-  if (playing) { dir = -dir; return; }          // 재생 중이면 방향 전환
-  if (pos >= LAST) dir = -1; else if (pos <= 0) dir = 1;
-  playing = true; prev = performance.now(); requestAnimationFrame(tick);
+  const md = modes[cur]; if (!md.tex) return;
+  const L = md.meta.frames - 1;
+  if (playing) md.dir = -md.dir;
+  else { if (md.pos >= L) md.dir = -1; else if (md.pos <= 0) md.dir = 1; playing = true; }
+  kick();
 }
+
+// 탭: 다음 형상으로 (이전 장면에서 부드럽게 넘어감, 새 형상은 처음 장면에서 대기)
+let labelTimer = 0, switching = false;
+async function next(step = 1) {
+  if (switching) return;
+  hint.classList.add('off');
+  const to = (cur + step + modes.length) % modes.length;
+  switching = true;
+  if (!modes[to].tex) { loadEl.classList.remove('off'); await load(to); loadEl.classList.add('off'); }
+  switching = false;
+  prevMode = cur; cur = to; playing = false;
+  modes[to].pos = 0; modes[to].dir = 1;
+  fade = 0; fadeStart = performance.now(); kick();
+  modeEl.textContent = `${String(to + 1).padStart(2, '0')} / ${String(modes.length).padStart(2, '0')}  ${NAMES[to].toUpperCase()}`;
+  modeEl.classList.remove('off'); clearTimeout(labelTimer);
+  labelTimer = setTimeout(() => modeEl.classList.add('off'), 1400);
+}
+
 addEventListener('keydown', e => {
-  if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) trigger(); }
+  if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) play(); }
+  else if (e.code === 'Tab') { e.preventDefault(); if (!e.repeat) next(e.shiftKey ? -1 : 1); }
 });
-canvas.addEventListener('pointerdown', trigger);   // 모바일은 탭
+// 모바일: 탭 = 재생, 좌우로 밀기 = 형상 전환
+let sx = 0, sy = 0;
+canvas.addEventListener('pointerdown', e => { sx = e.clientX; sy = e.clientY; });
+canvas.addEventListener('pointerup', e => {
+  const dx = e.clientX - sx, dy = e.clientY - sy;
+  if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) next(dx < 0 ? 1 : -1); else play();
+});
 addEventListener('resize', resize);
+
+await load(0);
+loadEl.classList.add('off');
 resize();
+load(1).then(() => load(2));   // 나머지 형상은 뒤에서 미리 받기
 </script>
 </body>
 </html>

@@ -1,7 +1,14 @@
 # DOT BLOOM
 
-점 격자 형상이 스페이스바(모바일은 탭)를 누르면 피어나는 웹. 끝에서 다시 누르면 되돌아감.
+점 격자 형상 3종. **스페이스** = 영상처럼 재생(끝에서 다시 누르면 되돌아감, 재생 중엔 방향 전환), **Tab** = 다음 형상(Shift+Tab 이전).
+모바일: 탭 = 재생, 좌우로 밀기 = 형상 전환.
 
-- 원본: 바탕화면 `12-01 115903.mp4` (4.3초, 129프레임) → 색을 거꾸로 읽어 형상값 추출 → 화사한 보색 팔레트로 WebGL 렌더
-- `tools/extract_field.py` 프레임 → field.npy / `tools/build_atlas.py` → `assets/` / `tools/render_video.py` → 보색 영상 프레임
-- 팔레트: `tools/palette.py` (바꾸면 build_atlas 다시 실행)
+| # | 이름 | 움직임 | 출처 |
+|---|---|---|---|
+| 01 | BLOOM | 가운데 세로 막대 → 양옆 기둥 → 큰 고리 | 바탕화면 `12-01 115903.mp4`에서 형상값 추출 |
+| 02 | RIPPLE | 가운데 덩어리 → 마름모 물결 두 겹이 퍼짐 | `tools/gen_motion.py ripple` |
+| 03 | CROSS | 네 모서리 덩어리가 대각선을 타고 모여 X + 가운데 꽃 | `tools/gen_motion.py cross` |
+
+- 흐름: field.npy (extract_field.py / gen_motion.py) → `tools/build_atlas.py FIELD assets NAME` → WebGL이 팔레트를 입혀 그림
+- 팔레트: `tools/palette.py` (바꾸면 build_atlas 다시 실행 → palette.json 갱신)
+- 영상 파일: `tools/render_video.py FIELD OUT_DIR` → ffmpeg 30fps

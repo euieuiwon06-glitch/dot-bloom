@@ -1,4 +1,5 @@
-"""field.npy -> 화사한 보색 프레임 PNG (원본과 같은 흰 여백 + 둥근 패널)"""
+"""field.npy -> 화사한 보색 프레임 PNG (원본과 같은 흰 여백 + 둥근 패널)
+usage: python render_video.py FIELD_NPY OUT_DIR"""
 import sys, os, numpy as np
 from PIL import Image, ImageDraw
 sys.path.insert(0, os.path.dirname(__file__))
@@ -6,7 +7,13 @@ from extract_field import ramp
 from palette import BRIGHT, PANEL, RADIUS
 F = np.load(sys.argv[1]); out = sys.argv[2]; os.makedirs(out, exist_ok=True)
 pal = ramp(BRIGHT).astype(np.uint8)
-h, w = F.shape[1:]
+h, w = 814, 614                                   # 원본 화면 녹화 크기
+if F.shape[1:] != (h, w):                          # gen_motion.py 결과(패널만, 0.75배) -> 패널 자리에 키워 넣기
+    pw, ph = PANEL[2] - PANEL[0], PANEL[3] - PANEL[1]
+    full = np.zeros((len(F), h, w), np.uint8)
+    for k, f in enumerate(F):
+        full[k, PANEL[1]:PANEL[3], PANEL[0]:PANEL[2]] = np.asarray(Image.fromarray(f).resize((pw, ph), Image.BICUBIC))
+    F = full
 m = Image.new("L", (w, h), 0)
 ImageDraw.Draw(m).rounded_rectangle([PANEL[0], PANEL[1], PANEL[2] - 1, PANEL[3] - 1], RADIUS, fill=255)
 m = (np.asarray(m, float) / 255)[..., None]
